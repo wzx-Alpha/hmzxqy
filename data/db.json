@@ -1,0 +1,27 @@
+{
+  "users": [
+    {
+      "id": "account_admin",
+      "role": "ADMIN",
+      "name": "中台宣发管理组",
+      "roleTitle": "中台管理端 (政策宣发 / 答疑)",
+      "description": "具备政策权益宣告发布(手动录入)、政策下架/编辑、公共答疑回复等全量权限。",
+      "avatar": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80",
+      "department": "鸿蒙智行营销管理中台",
+      "password": "admin888"
+    },
+    {
+      "id": "account_store",
+      "role": "STORE",
+      "name": "一线门店团队",
+      "roleTitle": "门店查阅端 (政策查阅 / 反馈)",
+      "description": "全省各门店及销售顾问通用，支持政策速查、销售话术复制、提交疑难问题与执行反馈。",
+      "avatar": "https://images.unsplash.com/photo-1560250097-0b93528c311a?w=150&auto=format&fit=crop&q=80",
+      "department": "鸿蒙智行一线门店/交付中心",
+      "password": "store666"
+    }
+  ],
+  "policies": [],
+  "feedbacks": [],
+  "auditLogs": []
+}

@@ -1,0 +1,7 @@
+{
+  "name": "鸿蒙智行销售权益宣告与答疑平台",
+  "description": "极简双级通用权限体系：中台管理端负责销售权益政策手动录入宣发、紧急下架与全省答疑；门店查阅端负责政策速查、谈判话术复制与疑难反馈，全面覆盖鸿蒙智行五界全系在售车型。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
