@@ -14,7 +14,10 @@ import {
   Edit3, 
   FileText,
   Clock,
-  Send
+  Send,
+  History,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { BenefitPolicy, UserAccount } from '../types';
 
@@ -38,12 +41,14 @@ export const PolicyDetailModal: React.FC<PolicyDetailModalProps> = ({
   onTakedown,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
 
   if (!policy) return null;
 
   const isAdmin = currentUser.role === 'ADMIN';
   const isDarkSubsidy = policy.category === 'DARK_SUBSIDY';
   const isTakenDown = policy.status === 'TAKEN_DOWN';
+  const versionHistory = policy.versionHistory || [];
 
   const handleCopy = () => {
     const text = `【${policy.title}】\n适用车型：${policy.vehicleModels.join(' / ')}\n权益金额：${policy.value}\n权益方案：${policy.content}\n适用条件：${policy.eligibility}\n有效期：${policy.startDate} 至 ${policy.endDate}\n【销售执行话术】\n${policy.internalBriefing || '请按官方规范向客户介绍。'}\n【注意事项与红线】\n${policy.precautions || '严格遵守价格规范。'}`;
@@ -72,6 +77,9 @@ export const PolicyDetailModal: React.FC<PolicyDetailModalProps> = ({
                   {isDarkSubsidy ? '内部暗补 (保密)' : '直接补贴 (公开)'}
                 </span>
                 <span className="text-xs text-zinc-500 font-mono">{policy.policyCode}</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-zinc-400">
+                  {policy.version || 'V1.0'}
+                </span>
               </div>
               <h2 className="text-base sm:text-lg font-bold text-white mt-1">{policy.title}</h2>
             </div>
@@ -178,6 +186,51 @@ export const PolicyDetailModal: React.FC<PolicyDetailModalProps> = ({
             <p className="text-xs text-amber-200/90 leading-relaxed whitespace-pre-wrap">
               {policy.precautions || '请严格按照合规要求执行，禁止超范围承诺。'}
             </p>
+          </div>
+
+          {/* Version History & Traceability Accordion */}
+          <div className="border border-white/10 rounded-xl overflow-hidden bg-black/20">
+            <button
+              onClick={() => setShowHistory(!showHistory)}
+              className="w-full p-3.5 flex items-center justify-between hover:bg-white/5 transition-colors cursor-pointer text-left"
+            >
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-blue-400" />
+                <span className="font-bold text-white text-xs">政策修订与版本溯源链 ({versionHistory.length > 0 ? versionHistory.length : 1} 次存证)</span>
+                <span className="text-[10px] px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300">防篡改存证</span>
+              </div>
+              {showHistory ? <ChevronUp className="w-4 h-4 text-zinc-400" /> : <ChevronDown className="w-4 h-4 text-zinc-400" />}
+            </button>
+
+            {showHistory && (
+              <div className="p-4 pt-1 border-t border-white/5 space-y-3 bg-[#0F1116]">
+                {versionHistory.length === 0 ? (
+                  <div className="text-zinc-500 text-xs p-2">
+                    当前为初始版本 (V1.0)，由中台首次宣告发布，暂无历史修改记录。
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {versionHistory.map((rec, idx) => (
+                      <div key={rec.id || idx} className="p-3 rounded-lg bg-white/5 border border-white/5 space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded bg-blue-600/30 text-blue-300 font-mono font-bold text-[10px]">
+                              {rec.version}
+                            </span>
+                            <span className="font-semibold text-white">{rec.changeLog || '政策内容修订'}</span>
+                          </div>
+                          <span className="text-[10px] text-zinc-500 font-mono">{rec.timestamp}</span>
+                        </div>
+                        <div className="text-[11px] text-zinc-400 flex items-center justify-between pt-1">
+                          <span>修订人：{rec.operatorName} ({rec.operatorRole})</span>
+                          <span className="font-mono text-zinc-500">金额快照: {rec.snapshot?.value || policy.value}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
         </div>

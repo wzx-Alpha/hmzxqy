@@ -12,7 +12,9 @@ import {
   RefreshCw, 
   UserCheck, 
   Car,
-  Layers
+  Layers,
+  Server,
+  Database
 } from 'lucide-react';
 import { UserAccount, UserRole } from '../types';
 
@@ -22,6 +24,7 @@ interface HeaderProps {
   pendingFeedbackCount: number;
   onOpenUploadModal: () => void;
   onOpenFeedbackQA: () => void;
+  onOpenAuditModal: () => void;
   onLogout: () => void;
 }
 
@@ -30,6 +33,7 @@ export const Header: React.FC<HeaderProps> = ({
   pendingFeedbackCount,
   onOpenUploadModal,
   onOpenFeedbackQA,
+  onOpenAuditModal,
   onLogout,
 }) => {
   const [showDropdown, setShowDropdown] = useState(false);
@@ -83,6 +87,17 @@ export const Header: React.FC<HeaderProps> = ({
                   {pendingFeedbackCount}
                 </span>
               )}
+            </button>
+
+            {/* Audit & Cloud Deployment Button */}
+            <button
+              onClick={onOpenAuditModal}
+              className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
+              title="查看全量操作审计日志、华为云公网部署与容灾备份"
+            >
+              <Server className="w-4 h-4 text-emerald-400" />
+              <span className="hidden md:inline">溯源审计与华为云部署</span>
+              <span className="md:hidden">审计/部署</span>
             </button>
 
             {/* If ADMIN: Show "宣发新政策" button */}
@@ -145,6 +160,21 @@ export const Header: React.FC<HeaderProps> = ({
                       {currentUser.description}
                     </div>
                   </div>
+
+                  {/* Quick Audit & Backup in menu */}
+                  <button
+                    onClick={() => {
+                      setShowDropdown(false);
+                      onOpenAuditModal();
+                    }}
+                    className="w-full flex items-center justify-between p-2 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-zinc-300 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Database className="w-3.5 h-3.5 text-blue-400" />
+                      <span>数据溯源与华为云部署指南</span>
+                    </div>
+                    <span className="text-[10px] text-zinc-500">查看</span>
+                  </button>
 
                   {/* Security Notice: Accounts are isolated */}
                   <div className="px-1 py-1 text-[11px] text-zinc-400 flex items-start gap-1.5">

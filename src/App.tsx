@@ -44,8 +44,10 @@ import { PolicyUploadOCRModal } from './components/PolicyUploadOCRModal';
 import { FeedbackQAModal } from './components/FeedbackQAModal';
 import { EmergencyTakedownModal } from './components/EmergencyTakedownModal';
 import { TalkTrackModal } from './components/TalkTrackModal';
+import { TraceAuditModal } from './components/TraceAuditModal';
 
 const AUTH_STORAGE_KEY = 'hima_hebei_auth_user_v2';
+const TOKEN_STORAGE_KEY = 'hima_auth_token_v2';
 
 export default function App() {
   // Authentication State
@@ -62,7 +64,13 @@ export default function App() {
   });
 
   const [allUsers, setAllUsers] = useState<UserAccount[]>(UNIVERSAL_USERS);
-  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(TOKEN_STORAGE_KEY);
+    } catch (e) {
+      return null;
+    }
+  });
 
   // Backend Synchronized Data
   const [policies, setPolicies] = useState<BenefitPolicy[]>([]);
@@ -74,6 +82,7 @@ export default function App() {
   const [showUploadModal, setShowUploadModal] = useState<boolean>(false);
   const [policyToEdit, setPolicyToEdit] = useState<BenefitPolicy | null>(null);
   const [showFeedbackQAModal, setShowFeedbackQAModal] = useState<boolean>(false);
+  const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
   const [feedbackInitialPolicyId, setFeedbackInitialPolicyId] = useState<string | undefined>(undefined);
   const [takedownTargetPolicy, setTakedownTargetPolicy] = useState<BenefitPolicy | null>(null);
   const [talkTrackTargetPolicy, setTalkTrackTargetPolicy] = useState<BenefitPolicy | null>(null);
@@ -139,6 +148,7 @@ export default function App() {
     setAuthToken(token);
     try {
       localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
     } catch (e) {
       // ignore
     }
@@ -151,6 +161,7 @@ export default function App() {
     setAuthToken(null);
     try {
       localStorage.removeItem(AUTH_STORAGE_KEY);
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
     } catch (e) {
       // ignore
     }
@@ -162,7 +173,10 @@ export default function App() {
       // Editing existing policy
       const res = await fetch(`/api/policies/${policyToEdit.id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${authToken || ''}`
+        },
         body: JSON.stringify({
           updatedPolicy: drafts[0],
           currentUser,
@@ -173,12 +187,17 @@ export default function App() {
         showToast('政策已成功更新！');
         setPolicyToEdit(null);
         refreshBackendData();
+      } else {
+        showToast(data.message || '更新失败，请重试');
       }
     } else {
       // Creating new policies
       const res = await fetch('/api/policies', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${authToken || ''}`
+        },
         body: JSON.stringify({
           policies: drafts,
           currentUser,
@@ -188,6 +207,8 @@ export default function App() {
       if (data.success) {
         showToast(`已成功宣发 ${data.policies?.length || 1} 条销售权益！`);
         refreshBackendData();
+      } else {
+        showToast(data.message || '宣发失败，请重试');
       }
     }
   };
@@ -197,7 +218,10 @@ export default function App() {
     try {
       const res = await fetch(`/api/policies/${policyId}/takedown`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${authToken || ''}`
+        },
         body: JSON.stringify({
           takeDownReason: reason,
           currentUser,
@@ -208,6 +232,8 @@ export default function App() {
         showToast('该政策已成功紧急下架！');
         setTakedownTargetPolicy(null);
         refreshBackendData();
+      } else {
+        showToast(data.message || '下架操作失败');
       }
     } catch (err) {
       showToast('下架操作失败');
@@ -219,11 +245,16 @@ export default function App() {
     try {
       const res = await fetch(`/api/policies/${policyId}`, {
         method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${authToken || ''}`
+        }
       });
       const data = await res.json();
       if (data.success) {
         showToast('政策已永久删除！');
         refreshBackendData();
+      } else {
+        showToast(data.message || '删除失败');
       }
     } catch (err) {
       showToast('删除失败');
@@ -241,7 +272,10 @@ export default function App() {
   }) => {
     const res = await fetch('/api/feedbacks', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${authToken || ''}`
+      },
       body: JSON.stringify({
         ...payload,
         currentUser,
@@ -251,6 +285,8 @@ export default function App() {
     if (data.success) {
       showToast('问题已成功提交！中台答复后将在此公开同步。');
       refreshBackendData();
+    } else {
+      showToast(data.message || '提问提交失败');
     }
   };
 
@@ -258,7 +294,10 @@ export default function App() {
   const handleAnswerFeedback = async (feedbackId: string, answer: string) => {
     const res = await fetch(`/api/feedbacks/${feedbackId}/answer`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${authToken || ''}`
+      },
       body: JSON.stringify({
         officialAnswer: answer,
         currentUser,
@@ -268,6 +307,8 @@ export default function App() {
     if (data.success) {
       showToast('官方公共答复已发布！全省门店均可查阅。');
       refreshBackendData();
+    } else {
+      showToast(data.message || '答复提交失败');
     }
   };
 
@@ -283,6 +324,9 @@ export default function App() {
     try {
       const res = await fetch(`/api/feedbacks/${feedbackId}/pin`, {
         method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${authToken || ''}`
+        }
       });
       const data = await res.json();
       if (data.success) {
@@ -306,6 +350,9 @@ export default function App() {
     try {
       const res = await fetch(`/api/feedbacks/${feedbackId}`, {
         method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${authToken || ''}`
+        }
       });
       const data = await res.json();
       if (data.success) {
@@ -394,6 +441,7 @@ export default function App() {
           setFeedbackInitialPolicyId(undefined);
           setShowFeedbackQAModal(true);
         }}
+        onOpenAuditModal={() => setShowAuditModal(true)}
         onLogout={handleLogout}
       />
 
@@ -833,6 +881,17 @@ export default function App() {
         <TalkTrackModal
           policy={talkTrackTargetPolicy}
           onClose={() => setTalkTrackTargetPolicy(null)}
+        />
+      )}
+
+      {/* 6. System Audit & Huawei Cloud Deployment Center Modal */}
+      {showAuditModal && (
+        <TraceAuditModal
+          currentUser={currentUser}
+          authToken={authToken}
+          onClose={() => setShowAuditModal(false)}
+          onRefreshData={refreshBackendData}
+          onShowToast={showToast}
         />
       )}
 

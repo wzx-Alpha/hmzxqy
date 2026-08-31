@@ -1,0 +1,27 @@
+version: '3.8'
+
+services:
+  hima-platform:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: hima-policy-platform:latest
+    container_name: hima-policy-server
+    restart: always
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - ADMIN_SECRET_KEY=hmzxdmdm
+      - STORE_SECRET_KEY=hmzx2026
+      - JWT_SECRET_KEY=hima_jwt_secure_key_2026_x9k2
+      - DATA_STORAGE_DIR=/app/data
+    volumes:
+      # 持久化存储卷：将宿主机挂载的华为云 EVS 云硬盘目录映射进容器内
+      - /var/data/hima:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
