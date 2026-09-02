@@ -445,9 +445,13 @@ export const FeedbackQAModal: React.FC<FeedbackQAModalProps> = ({
                         </span>
                       )}
 
-                      <span className="text-zinc-500 text-[11px]">
-                        来自: <strong className="text-zinc-400">{fb.submitterTag || fb.submitterName}</strong> · {fb.createdAt}
-                      </span>
+                      {currentUser.role === 'ADMIN' ? (
+                        <span className="text-zinc-500 text-[11px]">
+                          来自: <strong className="text-zinc-400">{fb.submitterTag || fb.submitterName}</strong> · {fb.createdAt}
+                        </span>
+                      ) : (
+                        <span className="text-zinc-500 text-[11px]">中台已公开答疑</span>
+                      )}
                     </div>
 
                     {/* Admin Action buttons */}
@@ -480,7 +484,7 @@ export const FeedbackQAModal: React.FC<FeedbackQAModalProps> = ({
                         {onDeleteFeedback && (
                           deleteConfirmId === fb.id ? (
                             <div className="flex items-center gap-1.5 bg-rose-950/80 border border-rose-500/40 rounded-lg px-2 py-0.5 animate-fadeIn">
-                              <span className="text-[11px] text-rose-300 font-medium">确认删除?</span>
+                              <span className="text-[11px] text-rose-300 font-medium">撤回公开答疑?</span>
                               <button
                                 type="button"
                                 disabled={actionLoadingId === fb.id}
@@ -495,7 +499,7 @@ export const FeedbackQAModal: React.FC<FeedbackQAModalProps> = ({
                                 }}
                                 className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold transition-colors cursor-pointer"
                               >
-                                {actionLoadingId === fb.id ? '删除中...' : '确定'}
+                                {actionLoadingId === fb.id ? '撤回中...' : '确定'}
                               </button>
                               <button
                                 type="button"
@@ -510,7 +514,7 @@ export const FeedbackQAModal: React.FC<FeedbackQAModalProps> = ({
                               type="button"
                               onClick={() => setDeleteConfirmId(fb.id)}
                               className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 border border-white/5 hover:border-rose-500/30 transition-colors cursor-pointer"
-                              title="删除此条问答"
+                              title="撤回公开答疑（保留原始问题）"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -523,7 +527,7 @@ export const FeedbackQAModal: React.FC<FeedbackQAModalProps> = ({
                   {/* Question Content */}
                   <div className="text-sm font-medium text-white pl-1 flex items-start gap-2">
                     <span className="text-blue-400 font-bold font-mono">Q:</span>
-                    <span className="leading-relaxed">{fb.question}</span>
+                    <span className="leading-relaxed">{currentUser.role === 'ADMIN' ? fb.question : (fb.publicQuestion || fb.question)}</span>
                   </div>
 
                   {/* Official Answer Section */}
@@ -539,6 +543,18 @@ export const FeedbackQAModal: React.FC<FeedbackQAModalProps> = ({
                       <p className="leading-relaxed text-zinc-100 font-normal pl-5">
                         {fb.officialAnswer}
                       </p>
+                      {currentUser.role === 'ADMIN' && !isAnsweringCurrent && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAnsweringFeedbackId(fb.id);
+                            setOfficialAnswerText(fb.officialAnswer || '');
+                          }}
+                          className="ml-5 text-[11px] text-amber-300 hover:text-amber-200 underline underline-offset-2"
+                        >
+                          编辑公开答复
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div className="text-xs text-zinc-500 pl-6 flex items-center justify-between">

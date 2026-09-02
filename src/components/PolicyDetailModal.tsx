@@ -19,7 +19,7 @@ import {
   ChevronDown,
   ChevronUp
 } from 'lucide-react';
-import { BenefitPolicy, UserAccount } from '../types';
+import { BenefitPolicy, UserAccount, BENEFIT_ORDER_TYPE_OPTIONS } from '../types';
 
 interface PolicyDetailModalProps {
   policy: BenefitPolicy | null;
@@ -51,7 +51,10 @@ export const PolicyDetailModal: React.FC<PolicyDetailModalProps> = ({
   const versionHistory = policy.versionHistory || [];
 
   const handleCopy = () => {
-    const text = `【${policy.title}】\n适用车型：${policy.vehicleModels.join(' / ')}\n权益金额：${policy.value}\n权益方案：${policy.content}\n适用条件：${policy.eligibility}\n有效期：${policy.startDate} 至 ${policy.endDate}\n【销售执行话术】\n${policy.internalBriefing || '请按官方规范向客户介绍。'}\n【注意事项与红线】\n${policy.precautions || '严格遵守价格规范。'}`;
+    const orderTypes = (policy.orderTypes?.length ? policy.orderTypes : ['NORMAL_ORDER'])
+      .map((type) => BENEFIT_ORDER_TYPE_OPTIONS.find((item) => item.value === type)?.label || type)
+      .join(' / ');
+    const text = `【${policy.title}】\n适用车型：${policy.vehicleModels.join(' / ')}\n订单类型：${orderTypes}\n权益金额：${policy.value}\n权益方案：${policy.content}\n适用条件：${policy.eligibility}\n有效期：${policy.startDate} 至 ${policy.endDate}\n【销售执行话术】\n${policy.internalBriefing || '请按官方规范向客户介绍。'}\n【注意事项与红线】\n${policy.precautions || '严格遵守价格规范。'}`;
     navigator.clipboard.writeText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
@@ -116,6 +119,15 @@ export const PolicyDetailModal: React.FC<PolicyDetailModalProps> = ({
             <div className="p-3.5 rounded-xl bg-white/5 border border-white/5 space-y-1">
               <span className="text-[11px] text-zinc-500 font-medium">权益金额 / 补贴标准</span>
               <div className="text-base font-extrabold text-white">{policy.value}</div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-violet-500/10 border border-violet-400/20 space-y-1">
+              <span className="text-[11px] text-zinc-400 font-medium">订单类型权益</span>
+              <div className="font-bold text-violet-100 flex flex-wrap gap-1">
+                {(policy.orderTypes?.length ? policy.orderTypes : ['NORMAL_ORDER']).map((type) => (
+                  <span key={type}>{BENEFIT_ORDER_TYPE_OPTIONS.find((item) => item.value === type)?.label || type}</span>
+                ))}
+              </div>
             </div>
 
             {/* Models */}

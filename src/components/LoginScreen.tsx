@@ -65,13 +65,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ allUsers, onLoginSucce
         setErrorMessage(data.message || '口令错误，请重新输入');
       }
     } catch (err) {
-      // Fallback verification
-      const expected = selectedRole === 'ADMIN' ? 'hmzxdmdm' : 'hmzx2026';
-      if (password === expected) {
-        onLoginSuccess(currentUser, `token_${currentUser.id}`);
-      } else {
-        setErrorMessage('口令错误，请重新输入');
-      }
+      setErrorMessage('暂时无法连接平台，请检查网络后重试');
     } finally {
       setIsLoading(false);
     }

@@ -15,7 +15,7 @@ import {
   Sparkles,
   ShieldCheck
 } from 'lucide-react';
-import { BenefitPolicy, UserAccount, BenefitCategory } from '../types';
+import { BenefitPolicy, UserAccount, BenefitCategory, BenefitOrderType, BENEFIT_ORDER_TYPE_OPTIONS } from '../types';
 import { VEHICLE_MODELS, HIMA_VEHICLE_SERIES } from '../data/mockData';
 
 interface PolicyUploadOCRModalProps {
@@ -42,6 +42,7 @@ export const PolicyUploadOCRModal: React.FC<PolicyUploadOCRModalProps> = ({
         title: '',
         category: 'DIRECT_SUBSIDY',
         vehicleModels: ['全部车型'],
+        orderTypes: ['NORMAL_ORDER'],
         value: '',
         content: '',
         scopeType: 'NATIONWIDE',
@@ -68,6 +69,7 @@ export const PolicyUploadOCRModal: React.FC<PolicyUploadOCRModalProps> = ({
         title: '',
         category: 'DIRECT_SUBSIDY',
         vehicleModels: ['全部车型'],
+        orderTypes: ['NORMAL_ORDER'],
         value: '',
         content: '',
         scopeType: 'NATIONWIDE',
@@ -134,6 +136,14 @@ export const PolicyUploadOCRModal: React.FC<PolicyUploadOCRModalProps> = ({
       });
     }
     handleUpdateDraft(index, 'vehicleModels', models);
+  };
+
+  const handleToggleOrderType = (index: number, orderType: BenefitOrderType) => {
+    const current = policyDrafts[index].orderTypes || ['NORMAL_ORDER'];
+    const next = current.includes(orderType)
+      ? current.filter((type) => type !== orderType)
+      : [...current, orderType];
+    handleUpdateDraft(index, 'orderTypes', next.length ? next : ['NORMAL_ORDER']);
   };
 
   // Submit and Publish
@@ -358,6 +368,32 @@ export const PolicyUploadOCRModal: React.FC<PolicyUploadOCRModalProps> = ({
                       );
                     })}
                   </div>
+                </div>
+
+                {/* Order Type Tags */}
+                <div className="text-xs space-y-2">
+                  <label className="text-zinc-300 font-semibold flex items-center gap-1.5">
+                    <Layers className="w-4 h-4 text-violet-400" />
+                    <span>订单类型权益标签 <span className="text-rose-400">*</span></span>
+                  </label>
+                  <div className="flex flex-wrap gap-2 p-2.5 bg-[#0F1116] border border-white/10 rounded-xl">
+                    {BENEFIT_ORDER_TYPE_OPTIONS.map((option) => {
+                      const selected = (draft.orderTypes || ['NORMAL_ORDER']).includes(option.value);
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          onClick={() => handleToggleOrderType(idx, option.value)}
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold border transition-all cursor-pointer ${
+                            selected ? 'bg-violet-600/25 text-violet-200 border-violet-400/60' : 'bg-white/5 text-zinc-400 border-white/10 hover:text-white hover:bg-white/10'
+                          }`}
+                        >
+                          {option.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[10px] text-zinc-500">可多选；同一车型的展车、现车与正常订单权益会在前台清晰区分。</p>
                 </div>
 
                 {/* Value & Eligibility */}

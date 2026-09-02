@@ -10,12 +10,11 @@ import {
   AlertTriangle, 
   ShieldAlert, 
   Edit3, 
-  Trash2, 
   FileText,
   Clock,
   CheckCircle2
 } from 'lucide-react';
-import { BenefitPolicy, UserAccount } from '../types';
+import { BenefitPolicy, UserAccount, BENEFIT_ORDER_TYPE_OPTIONS } from '../types';
 
 interface PolicyCardProps {
   policy: BenefitPolicy;
@@ -25,7 +24,6 @@ interface PolicyCardProps {
   onAskFeedback: (policy: BenefitPolicy) => void;
   onEditPolicy?: (policy: BenefitPolicy) => void;
   onTakedown?: (policy: BenefitPolicy) => void;
-  onDeletePolicy?: (policyId: string) => void;
 }
 
 export const PolicyCard: React.FC<PolicyCardProps> = ({
@@ -36,12 +34,11 @@ export const PolicyCard: React.FC<PolicyCardProps> = ({
   onAskFeedback,
   onEditPolicy,
   onTakedown,
-  onDeletePolicy,
 }) => {
   const isAdmin = currentUser.role === 'ADMIN';
   const isDarkSubsidy = policy.category === 'DARK_SUBSIDY';
   const isTakenDown = policy.status === 'TAKEN_DOWN';
-  const [showDeleteConfirm, setShowDeleteConfirm] = React.useState<boolean>(false);
+  const orderTypes = policy.orderTypes?.length ? policy.orderTypes : ['NORMAL_ORDER'];
 
   return (
     <div
@@ -113,6 +110,17 @@ export const PolicyCard: React.FC<PolicyCardProps> = ({
           ))}
         </div>
 
+        <div className="flex flex-wrap gap-1.5">
+          {orderTypes.map((type) => {
+            const option = BENEFIT_ORDER_TYPE_OPTIONS.find((item) => item.value === type);
+            return (
+              <span key={type} className="px-2 py-0.5 rounded-md bg-violet-500/10 border border-violet-400/30 text-violet-200 text-[10px] font-bold">
+                {option?.label || type}
+              </span>
+            );
+          })}
+        </div>
+
         {/* Value Highlight Box */}
         <div className={`p-3 rounded-xl border flex items-center justify-between ${
           isDarkSubsidy 
@@ -163,7 +171,7 @@ export const PolicyCard: React.FC<PolicyCardProps> = ({
           </button>
         </div>
 
-        {/* Right Actions for Admin: Edit / Takedown / Delete */}
+        {/* Right Actions for Admin: Edit / Takedown. Historical policies are archived, never deleted. */}
         {isAdmin ? (
           <div className="flex items-center gap-1.5">
             {onEditPolicy && !isTakenDown && (
@@ -185,37 +193,6 @@ export const PolicyCard: React.FC<PolicyCardProps> = ({
                 <AlertTriangle className="w-3 h-3" />
                 <span>下架</span>
               </button>
-            )}
-
-            {onDeletePolicy && (
-              showDeleteConfirm ? (
-                <div className="flex items-center gap-1 bg-rose-950/80 border border-rose-500/40 rounded-lg px-2 py-0.5 animate-fadeIn">
-                  <span className="text-[10px] text-rose-300 font-medium">删政策?</span>
-                  <button
-                    onClick={() => {
-                      onDeletePolicy(policy.id);
-                      setShowDeleteConfirm(false);
-                    }}
-                    className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold transition-colors cursor-pointer"
-                  >
-                    确定
-                  </button>
-                  <button
-                    onClick={() => setShowDeleteConfirm(false)}
-                    className="text-[10px] text-zinc-400 hover:text-zinc-200 px-1 py-0.5 cursor-pointer"
-                  >
-                    取消
-                  </button>
-                </div>
-              ) : (
-                <button
-                  onClick={() => setShowDeleteConfirm(true)}
-                  className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                  title="永久删除"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )
             )}
           </div>
         ) : (

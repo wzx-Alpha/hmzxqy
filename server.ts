@@ -1,1005 +1,290 @@
-import express, { Request, Response, NextFunction } from "express";
+import express, { NextFunction, Request, Response } from "express";
 import path from "path";
-import fs from "fs";
 import crypto from "crypto";
+import { Pool } from "pg";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
 
 dotenv.config();
-
 const app = express();
-const PORT = 3000;
-
-// Increase payload limit for base64 screenshots and documents
-app.use(express.json({ limit: "50mb" }));
-app.use(express.urlencoded({ extended: true, limit: "50mb" }));
-
-// Server-side database & persistent storage configuration
-const DATA_DIR = process.env.DATA_STORAGE_DIR || path.join(process.cwd(), "data");
-const DB_FILE = path.join(DATA_DIR, "db.json");
-
-// Ensure data directory exists
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+const PORT = Number(process.env.PORT || 3000);
+const production = process.env.NODE_ENV === "production";
+const required = ["DATABASE_URL", "ADMIN_SECRET_KEY", "STORE_SECRET_KEY", "JWT_SECRET_KEY"];
+for (const name of required) {
+  if (!process.env[name] || (production && process.env[name]!.startsWith("replace-"))) {
+    throw new Error(`Missing secure configuration: ${name}`);
+  }
 }
+const ADMIN_SECRET_KEY = process.env.ADMIN_SECRET_KEY!;
+const STORE_SECRET_KEY = process.env.STORE_SECRET_KEY!;
+const JWT_SECRET_KEY = process.env.JWT_SECRET_KEY!;
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: 10,
+  ssl: process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: false } : undefined,
+});
 
-// Security secret keys configurable via environment variables (e.g. Huawei Cloud KMS/DEW or .env)
-const ADMIN_SECRET_KEY = process.env.ADMIN_SECRET_KEY || "hmzxdmdm";
-const STORE_SECRET_KEY = process.env.STORE_SECRET_KEY || "hmzx2026";
-const JWT_SECRET_KEY = process.env.JWT_SECRET_KEY || "hima_jwt_secure_key_2026_x9k2";
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
+app.use(express.json({ limit: "2mb" }));
+app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 
-// 极简双级通用账号定义
-const SEED_USERS = [
-  {
-    id: 'account_admin',
-    role: 'ADMIN',
-    name: '中台宣发管理组',
-    roleTitle: '中台管理端 (政策宣发 / 答疑)',
-    description: '具备政策权益宣告发布(手动录入)、政策下架/编辑、公共答疑回复、历史版本追溯与审计导出等全量权限。',
-    avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-    department: '鸿蒙智行营销管理中台',
-    password: ADMIN_SECRET_KEY,
-  },
-  {
-    id: 'account_store',
-    role: 'STORE',
-    name: '一线门店团队',
-    roleTitle: '门店查阅端 (政策查阅 / 反馈)',
-    description: '全省各门店及销售顾问通用，支持政策速查、销售话术复制、提交疑难问题与执行反馈。',
-    avatar: 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=150&auto=format&fit=crop&q=80',
-    department: '鸿蒙智行一线门店/交付中心',
-    password: STORE_SECRET_KEY,
-  },
+type Role = "ADMIN" | "STORE";
+interface TokenPayload { uid: string; role: Role; name: string; department: string; iat: number; exp: number; }
+interface AuthRequest extends Request { user?: TokenPayload; }
+const USERS = [
+  { id: "account_admin", role: "ADMIN" as Role, name: "中台宣发管理组", roleTitle: "中台管理端 (政策宣发 / 答疑)", description: "负责权益发布、下线、公共答疑、统计与审计。", avatar: "", department: "鸿蒙智行营销管理中台" },
+  { id: "account_store", role: "STORE" as Role, name: "一线门店团队", roleTitle: "门店查阅端 (政策查阅 / 反馈)", description: "查阅权益、提交问题与查看公共答疑。", avatar: "", department: "鸿蒙智行一线门店/交付中心" },
 ];
-
-interface DatabaseSchema {
-  users: typeof SEED_USERS;
-  policies: any[];
-  feedbacks: any[];
-  auditLogs: any[];
+const now = () => new Date().toISOString();
+const today = () => now().slice(0, 10);
+const makeId = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
+const clientIp = (req: Request) => String(req.ip || req.socket?.remoteAddress || "unknown").slice(0, 100);
+function safeEqual(input: string, expected: string) {
+  const a = Buffer.from(input); const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
-
-function initDB(): DatabaseSchema {
+function signToken(user: typeof USERS[number]) {
+  const issued = Date.now();
+  const payload: TokenPayload = { uid: user.id, role: user.role, name: user.name, department: user.department, iat: issued, exp: issued + 7 * 86400_000 };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${encoded}.${crypto.createHmac("sha256", JWT_SECRET_KEY).update(encoded).digest("base64url")}`;
+}
+function verifyToken(token?: string): TokenPayload | null {
+  if (!token || !token.includes(".")) return null;
+  const [encoded, signature] = token.split(".");
+  if (!encoded || !signature) return null;
+  const expected = crypto.createHmac("sha256", JWT_SECRET_KEY).update(encoded).digest("base64url");
+  if (!safeEqual(signature, expected)) return null;
   try {
-    if (fs.existsSync(DB_FILE)) {
-      const data = fs.readFileSync(DB_FILE, "utf-8");
-      const parsed = JSON.parse(data);
-      return {
-        users: SEED_USERS,
-        policies: Array.isArray(parsed.policies) ? parsed.policies : [],
-        feedbacks: Array.isArray(parsed.feedbacks) ? parsed.feedbacks : [],
-        auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
-      };
-    }
-  } catch (err) {
-    console.error("Failed to read database file:", err);
-  }
-
-  const initialDB: DatabaseSchema = {
-    users: SEED_USERS,
-    policies: [],
-    feedbacks: [],
-    auditLogs: [],
-  };
-
-  try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(initialDB, null, 2), "utf-8");
-  } catch (err) {
-    console.error("Failed to write initial db file:", err);
-  }
-
-  return initialDB;
+    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as TokenPayload;
+    return payload.exp > Date.now() && USERS.some((user) => user.id === payload.uid && user.role === payload.role) ? payload : null;
+  } catch { return null; }
 }
-
-let cachedDB: DatabaseSchema = initDB();
-
-function getDB(): DatabaseSchema {
-  return cachedDB;
-}
-
-function mutateDB(mutator: (db: DatabaseSchema) => void) {
-  mutator(cachedDB);
-  try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(cachedDB, null, 2), "utf-8");
-  } catch (err) {
-    console.error("Failed to persist database changes:", err);
-  }
-}
-
-// ==========================================
-// CRYPTOGRAPHIC TOKEN & SECURITY HELPERS
-// ==========================================
-
-interface TokenPayload {
-  uid: string;
-  role: "ADMIN" | "STORE";
-  name: string;
-  department: string;
-  iat: number;
-  exp: number;
-}
-
-function generateSecureToken(user: { id: string; role: "ADMIN" | "STORE"; name: string; department: string }): string {
-  const now = Date.now();
-  const payload: TokenPayload = {
-    uid: user.id,
-    role: user.role,
-    name: user.name,
-    department: user.department,
-    iat: now,
-    exp: now + 7 * 24 * 3600 * 1000, // 7 days expiration
-  };
-
-  const payloadStr = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const signature = crypto
-    .createHmac("sha256", JWT_SECRET_KEY)
-    .update(payloadStr)
-    .digest("base64url");
-
-  return `${payloadStr}.${signature}`;
-}
-
-function verifySecureToken(token: string): TokenPayload | null {
-  if (!token || typeof token !== "string" || !token.includes(".")) {
-    return null;
-  }
-
-  const [payloadStr, signature] = token.split(".");
-  if (!payloadStr || !signature) return null;
-
-  const expectedSignature = crypto
-    .createHmac("sha256", JWT_SECRET_KEY)
-    .update(payloadStr)
-    .digest("base64url");
-
-  if (signature !== expectedSignature) {
-    return null;
-  }
-
-  try {
-    const payload: TokenPayload = JSON.parse(Buffer.from(payloadStr, "base64url").toString("utf-8"));
-    if (payload.exp && Date.now() > payload.exp) {
-      return null; // Expired
-    }
-    return payload;
-  } catch (e) {
-    return null;
-  }
-}
-
-// Client IP Helper
-function getClientIp(req: Request): string {
-  const forwarded = req.headers["x-forwarded-for"];
-  if (typeof forwarded === "string") {
-    return forwarded.split(",")[0].trim();
-  }
-  return req.socket.remoteAddress || "127.0.0.1";
-}
-
-// Authentication Middleware
-interface AuthenticatedRequest extends Request {
-  user?: TokenPayload;
-}
-
-function authenticateToken(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  const authHeader = req.headers["authorization"] || req.headers["x-access-token"];
-  if (!authHeader) {
-    return next();
-  }
-
-  const token = typeof authHeader === "string" && authHeader.startsWith("Bearer ")
-    ? authHeader.slice(7).trim()
-    : String(authHeader).trim();
-
-  const payload = verifySecureToken(token);
-  if (payload) {
-    req.user = payload;
-  }
+function authenticate(req: AuthRequest, _res: Response, next: NextFunction) {
+  const header = req.header("authorization");
+  req.user = verifyToken(header?.startsWith("Bearer ") ? header.slice(7) : undefined) || undefined;
   next();
 }
-
-app.use(authenticateToken);
-
-// Guard Middleware for Protected Operations
-function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  const user = req.user;
-  if (!user || user.role !== "ADMIN") {
-    // Check fallback body credentials if token not yet attached
-    const bodyRole = req.body?.currentUser?.role;
-    const bodyPassword = req.body?.currentUser?.password;
-    if (bodyRole === "ADMIN" && (bodyPassword === ADMIN_SECRET_KEY || bodyPassword === "hmzxdmdm")) {
-      return next();
-    }
-    return res.status(403).json({
-      success: false,
-      message: "越权拦截：此操作需要中台管理组 (ADMIN) 密钥鉴权权限！",
-    });
-  }
+function requireUser(req: AuthRequest, res: Response, next: NextFunction) {
+  if (!req.user) return res.status(401).json({ success: false, message: "登录已失效，请重新登录" });
   next();
 }
+function requireAdmin(req: AuthRequest, res: Response, next: NextFunction) {
+  if (!req.user || req.user.role !== "ADMIN") return res.status(403).json({ success: false, message: "此操作仅限中台宣发管理员" });
+  next();
+}
+app.use(authenticate);
 
-// Lazy-initialize Gemini client
-let geminiClient: GoogleGenAI | null = null;
-function getGeminiClient(): GoogleGenAI | null {
-  if (!geminiClient && process.env.GEMINI_API_KEY) {
-    geminiClient = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-  }
-  return geminiClient;
+async function migrate() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS policy_records (
+      id TEXT PRIMARY KEY, policy_code TEXT UNIQUE NOT NULL, category TEXT NOT NULL,
+      status TEXT NOT NULL, start_date DATE NOT NULL, end_date DATE NOT NULL,
+      payload JSONB NOT NULL, read_count INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS policy_records_status_idx ON policy_records(status);
+    CREATE TABLE IF NOT EXISTS feedback_records (
+      id TEXT PRIMARY KEY, policy_id TEXT REFERENCES policy_records(id), status TEXT NOT NULL,
+      is_pinned BOOLEAN NOT NULL DEFAULT FALSE, payload JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS feedback_records_status_idx ON feedback_records(status);
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), payload JSONB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS audit_logs_created_at_idx ON audit_logs(created_at DESC);
+  `);
+}
+async function audit(req: AuthRequest, actionType: string, targetId: string, targetTitle: string, details: string) {
+  const user = req.user!;
+  const log = { id: makeId("log"), timestamp: now(), userId: user.uid, userName: user.name, userRole: user.role, operatorIp: clientIp(req), actionType, targetId, targetTitle, details };
+  await pool.query("INSERT INTO audit_logs (id, payload) VALUES ($1, $2)", [log.id, log]);
+}
+function policyFrom(row: any) {
+  const result = { ...row.payload, orderTypes: row.payload.orderTypes?.length ? row.payload.orderTypes : ["NORMAL_ORDER"], id: row.id, policyCode: row.policy_code, category: row.category, status: row.status, readCount: row.read_count, createdAt: row.created_at, updatedAt: row.updated_at };
+  if (result.status !== "TAKEN_DOWN" && !result.isLongTerm && result.endDate < today()) result.status = "EXPIRED";
+  return result;
+}
+function feedbackFrom(row: any, isPublic: boolean) {
+  const item = { ...row.payload, id: row.id, policyId: row.policy_id, status: row.status, isPinned: row.is_pinned, createdAt: row.created_at, updatedAt: row.updated_at };
+  if (!isPublic) return item;
+  const { question: _question, submitterName: _name, submitterTag: _tag, submitterIp: _ip, ...publicItem } = item;
+  return { ...publicItem, question: item.publicQuestion || "政策执行相关问题" };
+}
+function validatePolicy(input: any): string | null {
+  if (!input || typeof input !== "object") return "政策内容无效";
+  if (!String(input.title || "").trim()) return "请填写权益标题";
+  if (!String(input.content || "").trim()) return "请填写权益详细规则";
+  if (!String(input.value || "").trim()) return "请填写权益金额或补贴标准";
+  if (!["DIRECT_SUBSIDY", "DARK_SUBSIDY"].includes(input.category)) return "请选择权益类型";
+  if (!Array.isArray(input.vehicleModels) || !input.vehicleModels.length) return "请至少选择一个适用车型";
+  if (!Array.isArray(input.orderTypes) || !input.orderTypes.length || input.orderTypes.some((type: string) => !["DISPLAY_VEHICLE", "IN_STOCK", "NORMAL_ORDER"].includes(type))) return "请至少选择一个订单类型标签";
+  if (!input.startDate || !input.endDate || input.startDate > input.endDate) return "请正确填写生效与截止日期";
+  return null;
+}
+const attempts = new Map<string, { count: number; resetAt: number }>();
+function allowLogin(ip: string) {
+  const current = attempts.get(ip); const timestamp = Date.now();
+  if (!current || current.resetAt < timestamp) { attempts.set(ip, { count: 1, resetAt: timestamp + 15 * 60_000 }); return true; }
+  current.count += 1; return current.count <= 8;
 }
 
-// ==========================================
-// AUTHENTICATION APIs
-// ==========================================
-
-const ROLE_PASSWORDS: Record<string, string> = {
-  ADMIN: ADMIN_SECRET_KEY,
-  STORE: STORE_SECRET_KEY,
-};
-
-// Login verification
-app.post("/api/auth/login", (req, res) => {
-  const { role, password } = req.body;
-  const clientIp = getClientIp(req);
-
-  if (!role || !password) {
-    return res.status(400).json({ success: false, message: "请选择层级并输入密钥口令" });
-  }
-
-  const expected = ROLE_PASSWORDS[role];
-  if (!expected) {
-    return res.status(400).json({ success: false, message: "无效的登录层级" });
-  }
-
-  const user = SEED_USERS.find((u) => u.role === role);
-  if (!user) {
-    return res.status(404).json({ success: false, message: "账号定义不存在" });
-  }
-
-  const inputTrimmed = String(password).trim();
-  const isValid = inputTrimmed === expected || inputTrimmed === user.password;
-
-  if (!isValid) {
-    // Record failed login audit log
-    mutateDB((db) => {
-      db.auditLogs.unshift({
-        id: "log_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
-        timestamp: new Date().toLocaleString(),
-        userId: "unknown",
-        userName: `尝试登录[${user.roleTitle}]`,
-        userRole: role,
-        operatorIp: clientIp,
-        actionType: "LOGIN_FAILED",
-        targetId: role,
-        targetTitle: `身份鉴权失败: ${user.name}`,
-        details: `IP: ${clientIp} 输入了错误密钥，登录被系统安全拦截`,
-      });
-    });
-
-    return res.status(401).json({
-      success: false,
-      message: "密钥口令错误，请核对后重试",
-    });
-  }
-
-  // Generate encrypted token
-  const token = generateSecureToken({
-    id: user.id,
-    role: user.role as "ADMIN" | "STORE",
-    name: user.name,
-    department: user.department,
-  });
-
-  mutateDB((db) => {
-    db.auditLogs.unshift({
-      id: "log_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
-      timestamp: new Date().toLocaleString(),
-      userId: user.id,
-      userName: user.name,
-      userRole: user.role,
-      operatorIp: clientIp,
-      actionType: "LOGIN_SUCCESS",
-      targetId: user.id,
-      targetTitle: `登录: ${user.name} (${user.roleTitle})`,
-      details: `IP: ${clientIp} 密钥校验通过，签发加密令牌，权限级别：${user.role}`,
-    });
-  });
-
-  return res.json({
-    success: true,
-    user: {
-      id: user.id,
-      role: user.role,
-      name: user.name,
-      roleTitle: user.roleTitle,
-      description: user.description,
-      avatar: user.avatar,
-      department: user.department,
-    },
-    token,
-  });
+app.post("/api/auth/login", async (req, res, next) => {
+  const { role, password } = req.body || {}; const ip = clientIp(req);
+  if (!allowLogin(ip)) return res.status(429).json({ success: false, message: "尝试次数过多，请 15 分钟后重试" });
+  const user = USERS.find((item) => item.role === role);
+  const expected = role === "ADMIN" ? ADMIN_SECRET_KEY : role === "STORE" ? STORE_SECRET_KEY : "";
+  if (!user || typeof password !== "string" || !safeEqual(password.trim(), expected)) return res.status(401).json({ success: false, message: "账号类型或口令错误" });
+  attempts.delete(ip);
+  const userPayload: TokenPayload = { uid: user.id, role: user.role, name: user.name, department: user.department, iat: Date.now(), exp: Date.now() + 7 * 86400_000 };
+  try { await audit({ user: userPayload } as AuthRequest, "LOGIN_SUCCESS", user.id, `登录: ${user.roleTitle}`, `IP: ${ip} 口令校验通过`); } catch (error) { next(error); return; }
+  res.json({ success: true, user, token: signToken(user) });
 });
+app.get("/api/auth/me", requireUser, (req: AuthRequest, res) => res.json({ success: true, user: USERS.find((user) => user.id === req.user!.uid) }));
+app.get("/api/auth/users", (_req, res) => res.json({ success: true, users: USERS }));
 
-// Verify token on app load
-app.get("/api/auth/me", (req: AuthenticatedRequest, res) => {
-  if (!req.user) {
-    return res.status(401).json({ success: false, message: "Token已过期或未授权" });
-  }
-
-  const user = SEED_USERS.find((u) => u.id === req.user?.uid);
-  if (!user) {
-    return res.status(404).json({ success: false, message: "用户不存在" });
-  }
-
-  res.json({
-    success: true,
-    user: {
-      id: user.id,
-      role: user.role,
-      name: user.name,
-      roleTitle: user.roleTitle,
-      description: user.description,
-      avatar: user.avatar,
-      department: user.department,
-    },
-  });
+app.get("/api/policies", requireUser, async (req: AuthRequest, res, next) => {
+  try {
+    const rows = (await pool.query("SELECT * FROM policy_records ORDER BY created_at DESC")).rows.map(policyFrom);
+    res.json({ success: true, policies: req.user!.role === "ADMIN" ? rows : rows.filter((policy) => policy.status !== "TAKEN_DOWN"), total: rows.length });
+  } catch (error) { next(error); }
 });
-
-// Get all universal users info (without plaintext passwords)
-app.get("/api/auth/users", (req, res) => {
-  res.json({
-    success: true,
-    users: SEED_USERS.map(({ password, ...u }) => u),
-  });
-});
-
-// ==========================================
-// POLICIES REST APIs (With Audit & Versioning)
-// ==========================================
-
-// Get all policies
-app.get("/api/policies", (req, res) => {
-  const db = getDB();
-  res.json({
-    success: true,
-    policies: db.policies,
-    total: db.policies.length,
-  });
-});
-
-// Get single policy history & traceability snapshots
-app.get("/api/policies/:id/history", (req, res) => {
-  const { id } = req.params;
-  const db = getDB();
-  const policy = db.policies.find((p) => p.id === id);
-
-  if (!policy) {
-    return res.status(404).json({ success: false, message: "未找到该政策" });
-  }
-
-  const relatedLogs = db.auditLogs.filter((log) => log.targetId === id);
-
-  res.json({
-    success: true,
-    policyId: id,
-    title: policy.title,
-    currentVersion: policy.version || 1.0,
-    versionHistory: policy.versionHistory || [],
-    auditLogs: relatedLogs,
-  });
-});
-
-// Create policy / policies (Batch support from manual input)
-app.post("/api/policies", requireAdmin, (req: AuthenticatedRequest, res) => {
-  const { policies, currentUser } = req.body;
-  const clientIp = getClientIp(req);
-
-  if (!policies || !Array.isArray(policies) || policies.length === 0) {
-    return res.status(400).json({ success: false, message: "缺少有效的政策数据" });
-  }
-
-  const now = new Date();
-  const dateStr = now.toISOString().split("T")[0];
-  const timeStr = now.toLocaleString();
-  const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
-
-  const createdPolicies: any[] = [];
-  const db = getDB();
-  const currentCount = db.policies.length;
-  const operatorName = req.user?.name || currentUser?.name || "中台宣发管理组";
-  const operatorRole = req.user?.role || currentUser?.role || "ADMIN";
-
-  policies.forEach((p: any, idx: number) => {
-    const sequenceNum = String(currentCount + idx + 1).padStart(3, "0");
-    const policyCode = p.policyCode || `HM-HB-${ym}-${sequenceNum}`;
-    const policyId = p.id || `policy_${Date.now()}_${idx}`;
-
-    const initialVersionRecord = {
-      version: 1.0,
-      versionStr: "V1.0 (初始发布)",
-      title: p.title || "未命名销售权益",
-      category: p.category || "DIRECT_SUBSIDY",
-      vehicleModels: p.vehicleModels && p.vehicleModels.length > 0 ? p.vehicleModels : ["全部车型"],
-      content: p.content || "",
-      value: p.value || "以实际执行为准",
-      scopeType: p.scopeType || "NATIONWIDE",
-      targetRegions: p.targetRegions || ["全省通用"],
-      startDate: p.startDate || dateStr,
-      endDate: p.endDate || "2026-12-31",
-      precautions: p.precautions || "请严格按照销售合规口径执行。",
-      internalBriefing: p.internalBriefing || "面向购车客户介绍核心亮点与权益优势。",
-      updatedBy: operatorName,
-      updatedRole: operatorRole,
-      updatedAt: timeStr,
-      changeType: "CREATE",
-      changeSummary: "中台手动录入宣告发布初始政策方案",
-      operatorIp: clientIp,
-    };
-
-    const newPolicy = {
-      id: policyId,
-      policyCode,
-      title: p.title || "未命名销售权益",
-      category: p.category || "DIRECT_SUBSIDY",
-      vehicleModels: p.vehicleModels && p.vehicleModels.length > 0 ? p.vehicleModels : ["全部车型"],
-      content: p.content || "",
-      value: p.value || "以实际执行为准",
-      scopeType: p.scopeType || "NATIONWIDE",
-      targetRegions: p.targetRegions || ["全省通用"],
-      eligibility: p.eligibility || "政策有效期内大定锁单客户",
-      startDate: p.startDate || dateStr,
-      endDate: p.endDate || "2026-12-31",
-      isLongTerm: !!p.isLongTerm,
-      status: "ACTIVE",
-      originalImage: p.originalImage || "",
-      originalImageName: p.originalImageName || "",
-      precautions: p.precautions || "请严格按照销售合规口径执行。",
-      internalBriefing: p.internalBriefing || "面向购车客户介绍核心亮点与权益优势。",
-      creatorName: operatorName,
-      creatorRole: operatorRole,
-      createdAt: timeStr,
-      updatedAt: timeStr,
-      version: 1.0,
-      versionHistory: [initialVersionRecord],
-      readCount: 0,
-    };
-
-    createdPolicies.push(newPolicy);
-  });
-
-  mutateDB((db) => {
-    db.policies.unshift(...createdPolicies);
-    createdPolicies.forEach((item) => {
-      db.auditLogs.unshift({
-        id: "log_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
-        timestamp: timeStr,
-        userId: req.user?.uid || currentUser?.id || "account_admin",
-        userName: operatorName,
-        userRole: "ADMIN",
-        operatorIp: clientIp,
-        actionType: "CREATE_POLICY",
-        targetId: item.id,
-        targetTitle: `宣发政策: ${item.title} (${item.policyCode})`,
-        details: `中台录入宣发，分类：${item.category === "DARK_SUBSIDY" ? "内部暗补" : "直接补贴"}，车型：${item.vehicleModels.join("/")}，金额：${item.value}`,
-      });
-    });
-  });
-
-  res.json({
-    success: true,
-    policies: createdPolicies,
-    message: `已成功宣发 ${createdPolicies.length} 条销售权益政策并完成持久化存储与溯源记录`,
-  });
-});
-
-// Update an existing policy (Increment version & store full snapshot)
-app.put("/api/policies/:id", requireAdmin, (req: AuthenticatedRequest, res) => {
-  const { id } = req.params;
-  const { updatedPolicy, currentUser } = req.body;
-  const clientIp = getClientIp(req);
-  const operatorName = req.user?.name || currentUser?.name || "中台宣发管理组";
-  const operatorRole = req.user?.role || currentUser?.role || "ADMIN";
-
-  let policyResult: any = null;
-
-  mutateDB((db) => {
-    const idx = db.policies.findIndex((p) => p.id === id);
-    if (idx !== -1) {
-      const now = new Date().toLocaleString();
-      const prev = db.policies[idx];
-      const newVersion = parseFloat(((prev.version || 1.0) + 0.1).toFixed(1));
-
-      const newVersionRecord = {
-        version: newVersion,
-        versionStr: `V${newVersion.toFixed(1)} (修订版本)`,
-        title: updatedPolicy.title ?? prev.title,
-        category: updatedPolicy.category ?? prev.category,
-        vehicleModels: updatedPolicy.vehicleModels ?? prev.vehicleModels,
-        content: updatedPolicy.content ?? prev.content,
-        value: updatedPolicy.value ?? prev.value,
-        scopeType: updatedPolicy.scopeType ?? prev.scopeType,
-        targetRegions: updatedPolicy.targetRegions ?? prev.targetRegions,
-        startDate: updatedPolicy.startDate ?? prev.startDate,
-        endDate: updatedPolicy.endDate ?? prev.endDate,
-        precautions: updatedPolicy.precautions ?? prev.precautions,
-        internalBriefing: updatedPolicy.internalBriefing ?? prev.internalBriefing,
-        updatedBy: operatorName,
-        updatedRole: operatorRole,
-        updatedAt: now,
-        changeType: "UPDATE",
-        changeSummary: `中台修订政策内容，版本升级至 V${newVersion.toFixed(1)}`,
-        operatorIp: clientIp,
+app.post("/api/policies", requireAdmin, async (req: AuthRequest, res, next) => {
+  const drafts = req.body?.policies;
+  if (!Array.isArray(drafts) || !drafts.length) return res.status(400).json({ success: false, message: "至少需要一条有效权益" });
+  const issue = drafts.map(validatePolicy).find(Boolean); if (issue) return res.status(400).json({ success: false, message: issue });
+  const db = await pool.connect();
+  try {
+    await db.query("BEGIN");
+    const count = Number((await db.query("SELECT COUNT(*)::int AS count FROM policy_records")).rows[0].count);
+    const codeMonth = today().slice(0, 7).replace("-", ""); const created: any[] = [];
+    for (const [index, draft] of drafts.entries()) {
+      const createdAt = now(); const policyId = makeId("policy"); const policyCode = String(draft.policyCode || `HM-HB-${codeMonth}-${String(count + index + 1).padStart(3, "0")}`);
+      const policy = {
+        ...draft, orderTypes: draft.orderTypes || ["NORMAL_ORDER"], id: policyId, policyCode, title: draft.title.trim(), content: draft.content.trim(), value: draft.value.trim(),
+        targetRegions: draft.targetRegions || ["全省通用"], eligibility: draft.eligibility || "政策有效期内符合条件的客户",
+        precautions: draft.precautions || "请严格按合规口径执行。", internalBriefing: draft.internalBriefing || "请按官方规范向客户介绍。",
+        status: "ACTIVE", creatorName: req.user!.name, creatorRole: req.user!.role, createdAt, updatedAt: createdAt, version: 1,
+        versionHistory: [{ version: 1, versionStr: "V1.0 (初始发布)", ...draft, updatedBy: req.user!.name, updatedRole: req.user!.role, updatedAt: createdAt, changeType: "CREATE", changeSummary: "管理员直接发布权益" }],
       };
-
-      const history = Array.isArray(prev.versionHistory) ? [...prev.versionHistory] : [];
-      history.unshift(newVersionRecord);
-
-      db.policies[idx] = {
-        ...prev,
-        ...updatedPolicy,
-        version: newVersion,
-        versionHistory: history,
-        updatedAt: now,
-      };
-
-      policyResult = db.policies[idx];
-
-      db.auditLogs.unshift({
-        id: "log_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
-        timestamp: now,
-        userId: req.user?.uid || currentUser?.id || "account_admin",
-        userName: operatorName,
-        userRole: "ADMIN",
-        operatorIp: clientIp,
-        actionType: "UPDATE_POLICY",
-        targetId: id,
-        targetTitle: `更新政策: ${policyResult.title}`,
-        details: `政策内容修订，版本自 V${prev.version || 1.0} 升级至 V${newVersion.toFixed(1)}`,
-      });
+      await db.query("INSERT INTO policy_records (id,policy_code,category,status,start_date,end_date,payload) VALUES ($1,$2,$3,'ACTIVE',$4,$5,$6)", [policyId, policyCode, policy.category, policy.startDate, policy.endDate, policy]);
+      created.push(policy);
     }
-  });
-
-  if (!policyResult) {
-    return res.status(404).json({ success: false, message: "未找到该政策" });
-  }
-
-  res.json({ success: true, policy: policyResult, message: "政策已成功更新并写入历史版本链" });
+    await db.query("COMMIT");
+    await Promise.all(created.map((policy) => audit(req, "CREATE_POLICY", policy.id, `发布权益: ${policy.title}`, `类别: ${policy.category}; 金额: ${policy.value}`)));
+    res.status(201).json({ success: true, policies: created, message: `已发布 ${created.length} 条权益` });
+  } catch (error) { await db.query("ROLLBACK"); next(error); } finally { db.release(); }
+});
+app.put("/api/policies/:id", requireAdmin, async (req: AuthRequest, res, next) => {
+  const input = req.body?.updatedPolicy; const issue = validatePolicy(input); if (issue) return res.status(400).json({ success: false, message: issue });
+  const db = await pool.connect();
+  try {
+    await db.query("BEGIN"); const found = await db.query("SELECT * FROM policy_records WHERE id=$1 FOR UPDATE", [req.params.id]);
+    if (!found.rowCount) { await db.query("ROLLBACK"); return res.status(404).json({ success: false, message: "未找到该权益" }); }
+    const previous = policyFrom(found.rows[0]); if (previous.status === "TAKEN_DOWN") { await db.query("ROLLBACK"); return res.status(409).json({ success: false, message: "已下线权益不可编辑，请新建一条权益" }); }
+    const version = Number(previous.version || 1) + 1; const updatedAt = now();
+    const policy = { ...previous, ...input, id: previous.id, policyCode: previous.policyCode, status: "ACTIVE", creatorName: previous.creatorName, creatorRole: previous.creatorRole, createdAt: previous.createdAt, updatedAt, version, versionHistory: [{ version, versionStr: `V${version}.0 (修订版本)`, ...input, updatedBy: req.user!.name, updatedRole: req.user!.role, updatedAt, changeType: "UPDATE", changeSummary: "管理员修订权益内容" }, ...(previous.versionHistory || [])] };
+    await db.query("UPDATE policy_records SET category=$2,status='ACTIVE',start_date=$3,end_date=$4,payload=$5,updated_at=NOW() WHERE id=$1", [policy.id, policy.category, policy.startDate, policy.endDate, policy]);
+    await db.query("COMMIT"); await audit(req, "UPDATE_POLICY", policy.id, `修订权益: ${policy.title}`, `版本升级为 V${version}.0`);
+    res.json({ success: true, policy, message: "权益已更新并保存历史版本" });
+  } catch (error) { await db.query("ROLLBACK"); next(error); } finally { db.release(); }
+});
+app.post("/api/policies/:id/takedown", requireAdmin, async (req: AuthRequest, res, next) => {
+  const db = await pool.connect();
+  try {
+    await db.query("BEGIN"); const found = await db.query("SELECT * FROM policy_records WHERE id=$1 FOR UPDATE", [req.params.id]);
+    if (!found.rowCount) { await db.query("ROLLBACK"); return res.status(404).json({ success: false, message: "未找到该权益" }); }
+    const previous = policyFrom(found.rows[0]); if (previous.status === "TAKEN_DOWN") { await db.query("ROLLBACK"); return res.status(409).json({ success: false, message: "该权益已下线" }); }
+    const updatedAt = now(); const reason = String(req.body?.takeDownReason || "中台统一调整").trim();
+    const policy = { ...previous, status: "TAKEN_DOWN", takeDownReason: reason, takeDownTime: updatedAt, takeDownUserName: req.user!.name, updatedAt, versionHistory: [{ version: previous.version || 1, versionStr: `V${previous.version || 1}.0 (已下线)`, ...previous, updatedBy: req.user!.name, updatedRole: req.user!.role, updatedAt, changeType: "TAKEDOWN", changeSummary: `下线原因：${reason}` }, ...(previous.versionHistory || [])] };
+    await db.query("UPDATE policy_records SET status='TAKEN_DOWN',payload=$2,updated_at=NOW() WHERE id=$1", [policy.id, policy]);
+    await db.query("COMMIT"); await audit(req, "TAKEDOWN_POLICY", policy.id, `下线权益: ${policy.title}`, `原因: ${reason}`);
+    res.json({ success: true, policy, message: "权益已下线并归档，历史记录将永久保留" });
+  } catch (error) { await db.query("ROLLBACK"); next(error); } finally { db.release(); }
+});
+app.post("/api/policies/:id/view", requireUser, async (req, res, next) => {
+  try { const found = await pool.query("UPDATE policy_records SET read_count=read_count+1 WHERE id=$1 RETURNING read_count", [req.params.id]); if (!found.rowCount) return res.status(404).json({ success: false, message: "未找到该权益" }); res.json({ success: true, readCount: found.rows[0].read_count }); } catch (error) { next(error); }
+});
+app.get("/api/policies/:id/history", requireAdmin, async (req, res, next) => {
+  try {
+    const found = await pool.query("SELECT * FROM policy_records WHERE id=$1", [req.params.id]); if (!found.rowCount) return res.status(404).json({ success: false, message: "未找到该权益" });
+    const policy = policyFrom(found.rows[0]); const logs = await pool.query("SELECT payload FROM audit_logs WHERE payload->>'targetId'=$1 ORDER BY created_at DESC", [policy.id]);
+    res.json({ success: true, policyId: policy.id, title: policy.title, currentVersion: policy.version, versionHistory: policy.versionHistory || [], auditLogs: logs.rows.map((row) => row.payload) });
+  } catch (error) { next(error); }
 });
 
-// Emergency takedown policy
-app.post("/api/policies/:id/takedown", requireAdmin, (req: AuthenticatedRequest, res) => {
-  const { id } = req.params;
-  const { takeDownReason, currentUser } = req.body;
-  const clientIp = getClientIp(req);
-  const operatorName = req.user?.name || currentUser?.name || "中台宣发管理组";
-
-  let policyResult: any = null;
-
-  mutateDB((db) => {
-    const idx = db.policies.findIndex((p) => p.id === id);
-    if (idx !== -1) {
-      const now = new Date().toLocaleString();
-      const prev = db.policies[idx];
-
-      db.policies[idx].status = "TAKEN_DOWN";
-      db.policies[idx].takeDownReason = takeDownReason || "中台宣告紧急下架";
-      db.policies[idx].takeDownTime = now;
-      db.policies[idx].takeDownUserName = operatorName;
-      db.policies[idx].updatedAt = now;
-
-      // Add takedown record to version history
-      const takedownRecord = {
-        version: prev.version || 1.0,
-        versionStr: `V${(prev.version || 1.0).toFixed(1)} (已下架)`,
-        title: prev.title,
-        category: prev.category,
-        vehicleModels: prev.vehicleModels,
-        content: prev.content,
-        value: prev.value,
-        scopeType: prev.scopeType,
-        targetRegions: prev.targetRegions,
-        startDate: prev.startDate,
-        endDate: prev.endDate,
-        precautions: prev.precautions,
-        internalBriefing: prev.internalBriefing,
-        updatedBy: operatorName,
-        updatedRole: "ADMIN",
-        updatedAt: now,
-        changeType: "TAKEDOWN",
-        changeSummary: `紧急下架停用。下架原因：${db.policies[idx].takeDownReason}`,
-        operatorIp: clientIp,
-      };
-
-      const history = Array.isArray(prev.versionHistory) ? [...prev.versionHistory] : [];
-      history.unshift(takedownRecord);
-      db.policies[idx].versionHistory = history;
-
-      policyResult = db.policies[idx];
-
-      db.auditLogs.unshift({
-        id: "log_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
-        timestamp: now,
-        userId: req.user?.uid || currentUser?.id || "account_admin",
-        userName: operatorName,
-        userRole: "ADMIN",
-        operatorIp: clientIp,
-        actionType: "TAKEDOWN_POLICY",
-        targetId: id,
-        targetTitle: policyResult.title,
-        details: `执行下架操作。下架原因：${policyResult.takeDownReason}`,
-      });
-    }
-  });
-
-  if (!policyResult) {
-    return res.status(404).json({ success: false, message: "未找到该政策" });
-  }
-
-  res.json({ success: true, policy: policyResult, message: "政策已执行紧急下架并存证" });
+app.get("/api/feedbacks", requireUser, async (req: AuthRequest, res, next) => {
+  try {
+    const query = req.user!.role === "ADMIN" ? "SELECT * FROM feedback_records ORDER BY is_pinned DESC,created_at DESC" : "SELECT * FROM feedback_records WHERE status='ANSWERED' ORDER BY is_pinned DESC,updated_at DESC";
+    const result = await pool.query(query);
+    res.json({ success: true, feedbacks: result.rows.map((row) => feedbackFrom(row, req.user!.role !== "ADMIN")) });
+  } catch (error) { next(error); }
 });
-
-// Delete a policy permanently
-app.delete("/api/policies/:id", requireAdmin, (req: AuthenticatedRequest, res) => {
-  const { id } = req.params;
-  const clientIp = getClientIp(req);
-  const operatorName = req.user?.name || "中台宣发管理组";
-  let deleted: any = null;
-
-  mutateDB((db) => {
-    const idx = db.policies.findIndex((p) => p.id === id);
-    if (idx !== -1) {
-      deleted = db.policies.splice(idx, 1)[0];
-      db.auditLogs.unshift({
-        id: "log_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
-        timestamp: new Date().toLocaleString(),
-        userId: req.user?.uid || "account_admin",
-        userName: operatorName,
-        userRole: "ADMIN",
-        operatorIp: clientIp,
-        actionType: "DELETE_POLICY",
-        targetId: id,
-        targetTitle: `删除政策: ${deleted.title}`,
-        details: `政策《${deleted.title}》(${deleted.policyCode}) 已被永久物理删除。`,
-      });
-    }
-  });
-
-  if (!deleted) {
-    return res.status(404).json({ success: false, message: "未找到该政策" });
-  }
-
-  res.json({ success: true, message: "政策已永久删除，审计日志已存证" });
+app.post("/api/feedbacks", requireUser, async (req: AuthRequest, res, next) => {
+  const { policyId, vehicleModel, question, category, submitterTag } = req.body || {};
+  if (!String(question || "").trim()) return res.status(400).json({ success: false, message: "请填写问题或反馈内容" });
+  try {
+    let policyTitle: string | undefined;
+    if (policyId) { const policy = await pool.query("SELECT payload FROM policy_records WHERE id=$1", [policyId]); if (!policy.rowCount) return res.status(400).json({ success: false, message: "关联权益不存在" }); policyTitle = policy.rows[0].payload.title; }
+    const feedback = { id: makeId("feedback"), policyId: policyId || null, policyTitle, vehicleModel: vehicleModel || "全部车型", question: String(question).trim(), category: category || "POLICY_DOUBT", submitterRole: req.user!.role, submitterName: req.user!.name, submitterTag: String(submitterTag || "一线门店反馈").trim().slice(0, 50), submitterIp: clientIp(req), status: "PENDING", isPinned: false };
+    await pool.query("INSERT INTO feedback_records (id,policy_id,status,is_pinned,payload) VALUES ($1,$2,'PENDING',FALSE,$3)", [feedback.id, feedback.policyId, feedback]);
+    await audit(req, "SUBMIT_FEEDBACK", feedback.id, `提交问题: ${feedback.question.slice(0, 30)}`, `关联权益: ${policyTitle || "通用"}`);
+    res.status(201).json({ success: true, feedback, message: "问题已提交，仅中台管理员可见原始内容" });
+  } catch (error) { next(error); }
 });
-
-// ==========================================
-// AUDIT LOGS & BACKUP EXPORT / RESTORE APIs
-// ==========================================
-
-// Get system audit logs
-app.get("/api/admin/audit-logs", requireAdmin, (req, res) => {
-  const db = getDB();
-  const limit = parseInt(req.query.limit as string) || 100;
-  res.json({
-    success: true,
-    total: db.auditLogs.length,
-    logs: db.auditLogs.slice(0, limit),
-  });
+app.post("/api/feedbacks/:id/answer", requireAdmin, async (req: AuthRequest, res, next) => {
+  const officialAnswer = String(req.body?.officialAnswer || "").trim(); const publicQuestion = String(req.body?.publicQuestion || "").trim();
+  if (!officialAnswer) return res.status(400).json({ success: false, message: "请填写公共答复" });
+  try {
+    const found = await pool.query("SELECT * FROM feedback_records WHERE id=$1", [req.params.id]); if (!found.rowCount) return res.status(404).json({ success: false, message: "未找到该问题" });
+    const previous = feedbackFrom(found.rows[0], false); const feedback = { ...previous, officialAnswer, publicQuestion: publicQuestion || previous.publicQuestion || `关于「${previous.policyTitle || "权益政策"}」的执行答疑`, answeredBy: req.user!.name, answeredAt: now(), status: "ANSWERED" };
+    await pool.query("UPDATE feedback_records SET status='ANSWERED',payload=$2,updated_at=NOW() WHERE id=$1", [feedback.id, feedback]);
+    await audit(req, "ANSWER_FEEDBACK", feedback.id, "发布公共答疑", `关联权益: ${feedback.policyTitle || "通用"}`);
+    res.json({ success: true, feedback, message: "公共答疑已发布，员工仅能看到整理后的问题与答复" });
+  } catch (error) { next(error); }
 });
-
-// Export full system backup JSON for offsite backup / OBS storage
-app.get("/api/admin/backup-export", requireAdmin, (req, res) => {
-  const db = getDB();
-  const exportData = {
-    exportedAt: new Date().toISOString(),
-    system: "鸿蒙智行销售权益宣告与答疑平台",
-    version: "2026.1.0-Release",
-    stats: {
-      policiesCount: db.policies.length,
-      feedbacksCount: db.feedbacks.length,
-      auditLogsCount: db.auditLogs.length,
-    },
-    data: {
-      policies: db.policies,
-      feedbacks: db.feedbacks,
-      auditLogs: db.auditLogs,
-    },
-  };
-
-  res.setHeader("Content-Disposition", `attachment; filename=hima_policies_backup_${Date.now()}.json`);
-  res.setHeader("Content-Type", "application/json");
-  res.send(JSON.stringify(exportData, null, 2));
+app.post("/api/feedbacks/:id/pin", requireAdmin, async (req: AuthRequest, res, next) => {
+  try {
+    const found = await pool.query("UPDATE feedback_records SET is_pinned=NOT is_pinned,updated_at=NOW() WHERE id=$1 AND status='ANSWERED' RETURNING *", [req.params.id]);
+    if (!found.rowCount) return res.status(404).json({ success: false, message: "仅已答复的问题可置顶" });
+    const feedback = feedbackFrom(found.rows[0], false); await audit(req, "PIN_FEEDBACK", feedback.id, "更新公共答疑置顶状态", feedback.isPinned ? "置顶 FAQ" : "取消置顶 FAQ");
+    res.json({ success: true, feedback, message: feedback.isPinned ? "已置顶为 FAQ" : "已取消置顶" });
+  } catch (error) { next(error); }
 });
-
-// Import system backup JSON
-app.post("/api/admin/backup-import", requireAdmin, (req: AuthenticatedRequest, res) => {
-  const { data } = req.body;
-  if (!data || !Array.isArray(data.policies)) {
-    return res.status(400).json({ success: false, message: "导入的数据结构不合法" });
-  }
-
-  const clientIp = getClientIp(req);
-  const operatorName = req.user?.name || "中台宣发管理组";
-
-  mutateDB((db) => {
-    db.policies = data.policies || [];
-    db.feedbacks = data.feedbacks || [];
-    if (Array.isArray(data.auditLogs)) {
-      db.auditLogs.unshift(...data.auditLogs);
-    }
-    db.auditLogs.unshift({
-      id: "log_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
-      timestamp: new Date().toLocaleString(),
-      userId: req.user?.uid || "account_admin",
-      userName: operatorName,
-      userRole: "ADMIN",
-      operatorIp: clientIp,
-      actionType: "RESTORE_BACKUP",
-      targetId: "system_restore",
-      targetTitle: "数据备份恢复",
-      details: `成功恢复 ${db.policies.length} 条政策数据与 ${db.feedbacks.length} 条问答数据。`,
-    });
-  });
-
-  res.json({
-    success: true,
-    message: `成功导入并恢复数据（共 ${data.policies.length} 条政策）`,
-  });
+// Withdrawing a public answer never deletes the original employee question or audit trail.
+app.delete("/api/feedbacks/:id/answer", requireAdmin, async (req: AuthRequest, res, next) => {
+  try {
+    const found = await pool.query("SELECT * FROM feedback_records WHERE id=$1", [req.params.id]);
+    if (!found.rowCount) return res.status(404).json({ success: false, message: "未找到该问题" });
+    const previous = feedbackFrom(found.rows[0], false);
+    if (previous.status !== "ANSWERED") return res.status(409).json({ success: false, message: "该问题尚未公开答复" });
+    const { officialAnswer: _answer, publicQuestion: _publicQuestion, answeredBy: _answeredBy, answeredAt: _answeredAt, ...feedback } = previous;
+    const pending = { ...feedback, status: "PENDING", isPinned: false };
+    await pool.query("UPDATE feedback_records SET status='PENDING',is_pinned=FALSE,payload=$2,updated_at=NOW() WHERE id=$1", [pending.id, pending]);
+    await audit(req, "WITHDRAW_PUBLIC_ANSWER", pending.id, "撤回公共答疑", `保留原始问题，等待重新整理答复`);
+    res.json({ success: true, feedback: pending, message: "公共答疑已撤回，原始问题已保留供管理员重新处理" });
+  } catch (error) { next(error); }
 });
-
-// Reset database cleanly
-app.post("/api/policies/reset-clean", requireAdmin, (req: AuthenticatedRequest, res) => {
-  const clientIp = getClientIp(req);
-  mutateDB((db) => {
-    db.policies = [];
-    db.feedbacks = [];
-    db.auditLogs.unshift({
-      id: "log_" + Date.now(),
-      timestamp: new Date().toLocaleString(),
-      userId: req.user?.uid || "account_admin",
-      userName: req.user?.name || "中台宣发管理组",
-      userRole: "ADMIN",
-      operatorIp: clientIp,
-      actionType: "CLEAN_DATABASE",
-      targetId: "all",
-      targetTitle: "清空政策与答疑库",
-      details: "中台管理端执行了全库重置清空操作",
-    });
-  });
-  res.json({ success: true, message: "已清空所有数据。" });
+app.get("/api/admin/audit-logs", requireAdmin, async (req, res, next) => {
+  try { const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500); const logs = await pool.query("SELECT payload FROM audit_logs ORDER BY created_at DESC LIMIT $1", [limit]); res.json({ success: true, total: logs.rowCount, logs: logs.rows.map((row) => row.payload) }); } catch (error) { next(error); }
 });
-
-// ==========================================
-// FEEDBACK & PUBLIC Q&A REST APIs
-// ==========================================
-
-// Get all feedbacks and answers
-app.get("/api/feedbacks", (req, res) => {
-  const db = getDB();
-  res.json({
-    success: true,
-    feedbacks: db.feedbacks,
-  });
+app.get("/api/admin/statistics", requireAdmin, async (_req, res, next) => {
+  try {
+    const [policies, feedbacks] = await Promise.all([pool.query("SELECT status,COUNT(*)::int AS count,COALESCE(SUM(read_count),0)::int AS reads FROM policy_records GROUP BY status"), pool.query("SELECT status,COUNT(*)::int AS count FROM feedback_records GROUP BY status")]);
+    res.json({ success: true, policies: policies.rows, feedbacks: feedbacks.rows });
+  } catch (error) { next(error); }
 });
-
-// Submit a new feedback / question (Store or Admin)
-app.post("/api/feedbacks", (req: AuthenticatedRequest, res) => {
-  const { policyId, policyTitle, vehicleModel, question, category, submitterTag, currentUser } = req.body;
-  const clientIp = getClientIp(req);
-
-  if (!question || !question.trim()) {
-    return res.status(400).json({ success: false, message: "问题与反馈内容不能为空" });
-  }
-
-  const now = new Date();
-  const timeStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-
-  const submitterRole = req.user?.role || currentUser?.role || 'STORE';
-  const submitterName = req.user?.name || currentUser?.name || '一线门店团队';
-
-  const newFeedback = {
-    id: 'fb_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-    policyId: policyId || undefined,
-    policyTitle: policyTitle || undefined,
-    vehicleModel: vehicleModel || '全部车型',
-    question: question.trim(),
-    category: category || 'POLICY_DOUBT',
-    submitterRole,
-    submitterName,
-    submitterTag: submitterTag || '一线门店反馈',
-    submitterIp: clientIp,
-    createdAt: timeStr,
-    status: 'PENDING',
-    isPinned: false,
-  };
-
-  mutateDB((db) => {
-    db.feedbacks.unshift(newFeedback);
-    db.auditLogs.unshift({
-      id: "log_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
-      timestamp: timeStr,
-      userId: req.user?.uid || currentUser?.id || "unknown",
-      userName: submitterName,
-      userRole: submitterRole,
-      operatorIp: clientIp,
-      actionType: "SUBMIT_FEEDBACK",
-      targetId: newFeedback.id,
-      targetTitle: `提交问答反馈: ${question.substring(0, 20)}...`,
-      details: `提交疑难提问，适用车型：${newFeedback.vehicleModel}，关联政策：${policyTitle || "通用问题"}`,
-    });
-  });
-
-  res.json({
-    success: true,
-    feedback: newFeedback,
-    message: "问题已提交，中台宣发管理组将尽快在此公开答复！",
-  });
+app.get("/api/health", async (_req, res) => {
+  try { await pool.query("SELECT 1"); res.json({ status: "healthy", database: "connected", timestamp: now() }); } catch { res.status(503).json({ status: "unhealthy", database: "unavailable" }); }
 });
+app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => { console.error(error); res.status(500).json({ success: false, message: "服务器暂时无法处理请求" }); });
 
-// Admin Answer a question publicly
-app.post("/api/feedbacks/:id/answer", requireAdmin, (req: AuthenticatedRequest, res) => {
-  const { id } = req.params;
-  const { officialAnswer, currentUser } = req.body;
-  const clientIp = getClientIp(req);
-
-  if (!officialAnswer || !officialAnswer.trim()) {
-    return res.status(400).json({ success: false, message: "官方答复内容不能为空" });
-  }
-
-  const now = new Date();
-  const timeStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  const answerName = req.user?.name || currentUser?.name || '中台宣发管理组';
-
-  let updatedFeedback: any = null;
-
-  mutateDB((db) => {
-    const idx = db.feedbacks.findIndex((f) => f.id === id);
-    if (idx !== -1) {
-      db.feedbacks[idx] = {
-        ...db.feedbacks[idx],
-        officialAnswer: officialAnswer.trim(),
-        answeredBy: answerName,
-        answeredAt: timeStr,
-        status: 'ANSWERED',
-      };
-      updatedFeedback = db.feedbacks[idx];
-
-      db.auditLogs.unshift({
-        id: "log_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
-        timestamp: timeStr,
-        userId: req.user?.uid || currentUser?.id || "account_admin",
-        userName: answerName,
-        userRole: "ADMIN",
-        operatorIp: clientIp,
-        actionType: "ANSWER_FEEDBACK",
-        targetId: id,
-        targetTitle: `公开答复问题: ${updatedFeedback.question.substring(0, 20)}...`,
-        details: `发布了官方公开答复，面向全省门店实时同步`,
-      });
-    }
-  });
-
-  if (!updatedFeedback) {
-    return res.status(404).json({ success: false, message: "未找到该反馈条目" });
-  }
-
-  res.json({
-    success: true,
-    feedback: updatedFeedback,
-    message: "官方公共答复已发布，全省门店均可查阅！",
-  });
-});
-
-// Toggle Pin for feedback
-app.post("/api/feedbacks/:id/pin", requireAdmin, (req: AuthenticatedRequest, res) => {
-  const { id } = req.params;
-  const clientIp = getClientIp(req);
-  let updatedFeedback: any = null;
-
-  mutateDB((db) => {
-    const idx = db.feedbacks.findIndex((f) => f.id === id);
-    if (idx !== -1) {
-      db.feedbacks[idx].isPinned = !db.feedbacks[idx].isPinned;
-      updatedFeedback = db.feedbacks[idx];
-
-      db.auditLogs.unshift({
-        id: "log_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
-        timestamp: new Date().toLocaleString(),
-        userId: req.user?.uid || "account_admin",
-        userName: req.user?.name || "中台宣发管理组",
-        userRole: "ADMIN",
-        operatorIp: clientIp,
-        actionType: "PIN_FEEDBACK",
-        targetId: id,
-        targetTitle: `${updatedFeedback.isPinned ? "置顶" : "取消置顶"}问答: ${updatedFeedback.question.substring(0, 20)}...`,
-        details: `修改了问答条目的置顶推荐状态`,
-      });
-    }
-  });
-
-  if (!updatedFeedback) {
-    return res.status(404).json({ success: false, message: "未找到该反馈条目" });
-  }
-
-  res.json({
-    success: true,
-    feedback: updatedFeedback,
-    message: updatedFeedback.isPinned ? "已置顶为精选FAQ" : "已取消置顶",
-  });
-});
-
-// Delete feedback
-app.delete("/api/feedbacks/:id", requireAdmin, (req: AuthenticatedRequest, res) => {
-  const { id } = req.params;
-  const clientIp = getClientIp(req);
-  let deleted: any = null;
-
-  mutateDB((db) => {
-    const idx = db.feedbacks.findIndex((f) => f.id === id);
-    if (idx !== -1) {
-      deleted = db.feedbacks.splice(idx, 1)[0];
-      db.auditLogs.unshift({
-        id: "log_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
-        timestamp: new Date().toLocaleString(),
-        userId: req.user?.uid || "account_admin",
-        userName: req.user?.name || "中台宣发管理组",
-        userRole: "ADMIN",
-        operatorIp: clientIp,
-        actionType: "DELETE_FEEDBACK",
-        targetId: id,
-        targetTitle: `删除问答条目`,
-        details: `删除了问答条目：《${deleted.question}》`,
-      });
-    }
-  });
-
-  if (!deleted) {
-    return res.status(404).json({ success: false, message: "未找到该条目" });
-  }
-
-  res.json({ success: true, message: "反馈已删除" });
-});
-
-// Health check & System info for Huawei Cloud monitoring
-app.get("/api/health", (req, res) => {
-  const db = getDB();
-  res.json({
-    status: "healthy",
-    deploymentPlatform: "Huawei Cloud / Cloud Container",
-    storagePath: DB_FILE,
-    storageStatus: fs.existsSync(DB_FILE) ? "mounted_and_writable" : "in_memory",
-    totalPolicies: db.policies.length,
-    totalFeedbacks: db.feedbacks.length,
-    totalAuditLogs: db.auditLogs.length,
-    timestamp: new Date().toISOString(),
-  });
-});
-
-// Vite middleware & Static serving
-async function startServer() {
-  if (process.env.NODE_ENV !== "production") {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: "spa",
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
-    app.get("*", (req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
-    });
-  }
-
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running on http://0.0.0.0:${PORT}`);
-  });
+async function start() {
+  await migrate();
+  if (!production) { const vite = await createViteServer({ server: { middlewareMode: true }, appType: "spa" }); app.use(vite.middlewares); }
+  else { const dist = path.join(process.cwd(), "dist"); app.use(express.static(dist)); app.get("*", (_req, res) => res.sendFile(path.join(dist, "index.html"))); }
+  app.listen(PORT, "0.0.0.0", () => console.log(`HIMA platform listening on ${PORT}`));
 }
-
-startServer();
+start().catch((error) => { console.error("Unable to start platform", error); process.exit(1); });

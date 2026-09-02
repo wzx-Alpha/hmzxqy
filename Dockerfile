@@ -18,18 +18,11 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 ENV PORT=3000
-ENV DATA_STORAGE_DIR=/app/data
-
 # 仅拷贝生产依赖与构建产物
 COPY package*.json ./
 RUN npm ci --only=production
 
 COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/server.ts ./server.ts
-
-# 创建持久化数据挂载目录
-RUN mkdir -p /app/data && chmod 777 /app/data
-
 # 暴露端口
 EXPOSE 3000
 

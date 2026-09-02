@@ -28,6 +28,8 @@ import {
   UserAccount, 
   UserRole, 
   BenefitCategory, 
+  BenefitOrderType,
+  BENEFIT_ORDER_TYPE_OPTIONS,
   PolicyFeedback 
 } from './types';
 import { 
@@ -98,14 +100,18 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedModel, setSelectedModel] = useState<string>('全部车型');
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | BenefitCategory>('ALL');
+  const [selectedOrderType, setSelectedOrderType] = useState<'ALL' | BenefitOrderType>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<'ALL' | 'ACTIVE' | 'TAKEN_DOWN'>('ACTIVE');
 
   // Fetch policies and feedbacks from backend
-  const refreshBackendData = useCallback(async () => {
+  const refreshBackendData = useCallback(async (tokenOverride?: string) => {
+    const activeToken = tokenOverride || authToken;
+    if (!activeToken) return;
     setIsLoadingData(true);
     try {
+      const headers = { 'Authorization': `Bearer ${activeToken}` };
       // 1. Fetch policies
-      const policyRes = await fetch('/api/policies');
+      const policyRes = await fetch('/api/policies', { headers });
       if (policyRes.ok) {
         const pData = await policyRes.json();
         if (pData.success && Array.isArray(pData.policies)) {
@@ -114,7 +120,7 @@ export default function App() {
       }
 
       // 2. Fetch feedbacks
-      const fbRes = await fetch('/api/feedbacks');
+      const fbRes = await fetch('/api/feedbacks', { headers });
       if (fbRes.ok) {
         const fbData = await fbRes.json();
         if (fbData.success && Array.isArray(fbData.feedbacks)) {
@@ -135,12 +141,24 @@ export default function App() {
     } finally {
       setIsLoadingData(false);
     }
-  }, []);
+  }, [authToken]);
 
   // Initial load
   useEffect(() => {
-    refreshBackendData();
-  }, [refreshBackendData]);
+    if (!authToken) return;
+    fetch('/api/auth/me', { headers: { 'Authorization': `Bearer ${authToken}` } })
+      .then(async (res) => {
+        if (!res.ok) throw new Error('session expired');
+        const data = await res.json();
+        if (data.success && data.user) {
+          setCurrentUser(data.user);
+          refreshBackendData(authToken);
+        }
+      })
+      .catch(() => handleLogout());
+  // The session must be checked whenever its token changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authToken]);
 
   // Login handler
   const handleLoginSuccess = (user: UserAccount, token: string) => {
@@ -152,6 +170,7 @@ export default function App() {
     } catch (e) {
       // ignore
     }
+    refreshBackendData(token);
     showToast(`欢迎登录，当前身份：${user.roleTitle}`);
   };
 
@@ -240,24 +259,19 @@ export default function App() {
     }
   };
 
-  // Delete policy
-  const handleDeletePolicy = async (policyId: string) => {
+  const handleOpenPolicy = async (policy: BenefitPolicy) => {
+    setSelectedDetailPolicy(policy);
     try {
-      const res = await fetch(`/api/policies/${policyId}`, {
-        method: 'DELETE',
-        headers: {
-          'Authorization': `Bearer ${authToken || ''}`
-        }
+      const res = await fetch(`/api/policies/${policy.id}/view`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${authToken || ''}` },
       });
       const data = await res.json();
       if (data.success) {
-        showToast('政策已永久删除！');
-        refreshBackendData();
-      } else {
-        showToast(data.message || '删除失败');
+        setPolicies((current) => current.map((item) => item.id === policy.id ? { ...item, readCount: data.readCount } : item));
       }
-    } catch (err) {
-      showToast('删除失败');
+    } catch {
+      // Reading must remain available even if the non-critical counter request fails.
     }
   };
 
@@ -344,11 +358,8 @@ export default function App() {
 
   // Delete Feedback
   const handleDeleteFeedback = async (feedbackId: string) => {
-    // 1. Optimistic update
-    setFeedbacks((prev) => prev.filter((fb) => fb.id !== feedbackId));
-
     try {
-      const res = await fetch(`/api/feedbacks/${feedbackId}`, {
+      const res = await fetch(`/api/feedbacks/${feedbackId}/answer`, {
         method: 'DELETE',
         headers: {
           'Authorization': `Bearer ${authToken || ''}`
@@ -356,7 +367,7 @@ export default function App() {
       });
       const data = await res.json();
       if (data.success) {
-        showToast('反馈已成功删除');
+        showToast('公共答疑已撤回，原始问题已保留');
       } else {
         showToast(data.message || '删除失败');
       }
@@ -378,6 +389,8 @@ export default function App() {
       // 2. Category Filter
       if (selectedCategory !== 'ALL' && policy.category !== selectedCategory) return false;
 
+      if (selectedOrderType !== 'ALL' && !(policy.orderTypes || ['NORMAL_ORDER']).includes(selectedOrderType)) return false;
+
       // 3. Vehicle Model Filter
       if (selectedModel !== '全部车型') {
         const matches = policy.vehicleModels.some(
@@ -398,7 +411,7 @@ export default function App() {
 
       return true;
     });
-  }, [policies, selectedStatus, selectedCategory, selectedModel, searchQuery]);
+  }, [policies, selectedStatus, selectedCategory, selectedOrderType, selectedModel, searchQuery]);
 
   // Pending questions count for Admin notification badge
   const pendingFeedbackCount = feedbacks.filter((f) => f.status === 'PENDING').length;
@@ -575,7 +588,7 @@ export default function App() {
                 </span>
               </div>
               <button
-                onClick={refreshBackendData}
+                onClick={() => refreshBackendData()}
                 disabled={isLoadingData}
                 className="p-2 text-zinc-400 hover:text-white rounded-lg hover:bg-white/5 transition-colors cursor-pointer"
                 title="刷新数据"
@@ -643,6 +656,25 @@ export default function App() {
                   <span>已下架政策 ({policies.filter(p => p.status === 'TAKEN_DOWN').length})</span>
                 </button>
               )}
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11px] text-zinc-500 mr-1">订单类型:</span>
+              <button
+                onClick={() => setSelectedOrderType('ALL')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${selectedOrderType === 'ALL' ? 'bg-violet-600 text-white' : 'bg-white/5 text-zinc-400 hover:text-white'}`}
+              >
+                全部
+              </button>
+              {BENEFIT_ORDER_TYPE_OPTIONS.map((option) => (
+                <button
+                  key={option.value}
+                  onClick={() => setSelectedOrderType(option.value)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${selectedOrderType === option.value ? 'bg-violet-600 text-white' : 'bg-white/5 text-zinc-400 hover:text-white'}`}
+                >
+                  {option.label}
+                </button>
+              ))}
             </div>
 
             {/* Search Input */}
@@ -769,7 +801,7 @@ export default function App() {
                 key={policy.id}
                 policy={policy}
                 currentUser={currentUser}
-                onViewDetails={(p) => setSelectedDetailPolicy(p)}
+                onViewDetails={handleOpenPolicy}
                 onCopyTalkTrack={(p) => setTalkTrackTargetPolicy(p)}
                 onAskFeedback={(p) => {
                   setFeedbackInitialPolicyId(p.id);
@@ -780,7 +812,6 @@ export default function App() {
                   setShowUploadModal(true);
                 }}
                 onTakedown={(p) => setTakedownTargetPolicy(p)}
-                onDeletePolicy={handleDeletePolicy}
               />
             ))}
           </div>

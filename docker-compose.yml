@@ -1,27 +1,62 @@
-version: '3.8'
-
 services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hima}
+      POSTGRES_USER: ${POSTGRES_USER:-hima}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
   hima-platform:
     build:
       context: .
       dockerfile: Dockerfile
     image: hima-policy-platform:latest
-    container_name: hima-policy-server
-    restart: always
+    restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       - NODE_ENV=production
       - PORT=3000
-      - ADMIN_SECRET_KEY=hmzxdmdm
-      - STORE_SECRET_KEY=hmzx2026
-      - JWT_SECRET_KEY=hima_jwt_secure_key_2026_x9k2
-      - DATA_STORAGE_DIR=/app/data
-    volumes:
-      # 持久化存储卷：将宿主机挂载的华为云 EVS 云硬盘目录映射进容器内
-      - /var/data/hima:/app/data
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-hima}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-hima}
+      - ADMIN_SECRET_KEY=${ADMIN_SECRET_KEY:?Set ADMIN_SECRET_KEY in .env}
+      - STORE_SECRET_KEY=${STORE_SECRET_KEY:?Set STORE_SECRET_KEY in .env}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["public"]
+    restart: unless-stopped
+    depends_on:
+      hima-platform:
+        condition: service_healthy
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  postgres-data:
+  caddy-data:
+  caddy-config:

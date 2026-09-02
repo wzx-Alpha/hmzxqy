@@ -21,16 +21,27 @@ export interface UserAccount {
 
 export type BenefitCategory = 'DIRECT_SUBSIDY' | 'DARK_SUBSIDY';
 
+/** 权益适用的车辆订单来源；一条权益可同时适用于多个订单类型。 */
+export type BenefitOrderType = 'DISPLAY_VEHICLE' | 'IN_STOCK' | 'NORMAL_ORDER';
+
+export const BENEFIT_ORDER_TYPE_OPTIONS: { value: BenefitOrderType; label: string }[] = [
+  { value: 'DISPLAY_VEHICLE', label: '展车权益' },
+  { value: 'IN_STOCK', label: '现车权益' },
+  { value: 'NORMAL_ORDER', label: '正常订单权益' },
+];
+
 export type PolicyStatus = 'ACTIVE' | 'EXPIRED' | 'TAKEN_DOWN';
 
 export type ScopeType = 'NATIONWIDE' | 'REGION' | 'STORE';
 
 export interface PolicyVersionRecord {
+  id?: string;
   version: number;
   versionStr: string;
   title: string;
   category: BenefitCategory;
   vehicleModels: string[];
+  orderTypes: BenefitOrderType[];
   content: string;
   value: string;
   scopeType: ScopeType;
@@ -41,6 +52,11 @@ export interface PolicyVersionRecord {
   internalBriefing: string;
   updatedBy: string;
   updatedAt: string;
+  timestamp?: string;
+  operatorName?: string;
+  operatorRole?: UserRole;
+  changeLog?: string;
+  snapshot?: Partial<BenefitPolicy>;
   changeSummary?: string;
 }
 
@@ -50,6 +66,7 @@ export interface BenefitPolicy {
   title: string;
   category: BenefitCategory;
   vehicleModels: string[];
+  orderTypes: BenefitOrderType[];
   content: string;
   value: string;
   scopeType: ScopeType;
@@ -93,6 +110,8 @@ export interface PolicyFeedback {
   createdAt: string;
   
   status: 'PENDING' | 'ANSWERED';
+  /** 管理员整理后的公开问题标题；门店端不展示原始提问。 */
+  publicQuestion?: string;
   officialAnswer?: string;
   answeredBy?: string;
   answeredAt?: string;
@@ -104,6 +123,7 @@ export interface ExtractedBenefitDraft {
   title: string;
   category: BenefitCategory;
   vehicleModels: string[];
+  orderTypes: BenefitOrderType[];
   content: string;
   value: string;
   scopeType: ScopeType;
